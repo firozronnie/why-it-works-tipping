@@ -1,0 +1,63 @@
+name: Render video
+
+# Renders the Remotion composition on GitHub's runner (the phone cannot render
+# WebGL) and uploads the mp4 as an artifact. The workflow only re-triggers on
+# source changes, never on its own result commit (out/ is not in the paths
+# filter). The mp4 (~230 MB) is NEVER committed back — it is over GitHub's
+# 100 MB push limit — only the small status files are committed.
+
+on:
+  push:
+    paths:
+      - 'src/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - 'remotion.config.ts'
+      - '.github/workflows/render-video.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tipping-render
+  cancel-in-progress: false
+
+jobs:
+  render:
+    name: Render video
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - run: npm ci
+      - run: npx remotion browser ensure
+      - name: Render TippingFull
+        run: |
+          mkdir -p out
+          set -o pipefail
+          npx remotion render TippingFull out/tipping-full.mp4 --gl=swangle --codec=h264 --overwrite 2>&1 | tee out/render.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: tipping-full.mp4
+          path: out/tipping-full.mp4
+          if-no-files-found: warn
+      - name: Commit result back to repo
+        if: always()
+        run: |
+          mkdir -p out
+          if [ -f out/tipping-full.mp4 ]; then
+            echo '{"status":"success"}' > out/render-status.json
+          else
+            echo '{"status":"failed"}' > out/render-status.json
+          fi
+          tail -c 6000 out/render.log > out/render-log-tail.txt || true
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -f out/render-status.json out/render-log-tail.txt || true
+          git commit -m "Render result: $(cat out/render-status.json)" || echo "nothing to commit"
+          git push || echo "push failed"
